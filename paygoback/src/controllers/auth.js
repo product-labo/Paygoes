@@ -1,10 +1,9 @@
-                              const User = require('../models/Users')
-                              const { StatusCodes } = require('http-status-codes')
-                              const { BadRequestError, UnauthenticatedError } = require('../errors')
-                              const { createChipiWallet } = require('../utils/chipi')
-                              const zcashService = require('../utils/zcashService')
-                              const logger = require('../utils/logger')
-                              const { ethers } = require('ethers')
+const User = require('../models/Users')
+const { StatusCodes } = require('http-status-codes')
+const { BadRequestError, UnauthenticatedError } = require('../errors')
+const zcashService = require('../services/zcashService')
+const logger = require('../utils/logger')
+const { ethers } = require('ethers')
 
 const register = async (req, res) => {
   console.log('🔍 REGISTRATION START: Received request body:', req.body)
@@ -42,9 +41,15 @@ const register = async (req, res) => {
     try {
       console.log('🔄 REGISTRATION: Creating EVM wallet')
       const evmWallet = ethers.Wallet.createRandom()
-      // For now, store private key without encryption (TODO: implement proper encryption)
+      
+      // Encrypt the private key with user's password
+      const encryptedPrivateKey = zcashService.encryptPrivateKey(
+        evmWallet.privateKey.slice(2), // Remove '0x' prefix
+        password
+      )
+      
       user.walletAddress = evmWallet.address
-      user.walletEncryptedPrivateKey = evmWallet.privateKey // TODO: encrypt this
+      user.walletEncryptedPrivateKey = JSON.stringify(encryptedPrivateKey)
       console.log('✅ REGISTRATION: EVM wallet created:', evmWallet.address)
       evmWalletData = { address: evmWallet.address }
     } catch (evmError) {
@@ -57,16 +62,19 @@ const register = async (req, res) => {
     let zcashWalletData = null
     try {
       console.log('🔄 REGISTRATION: Creating Zcash shielded wallet')
-      zcashWalletData = await zcashService.createWallet()
+      zcashWalletData = await zcashService.generateShieldedAddress()
       console.log('✅ REGISTRATION: Zcash wallet created:', zcashWalletData.address)
+
+      // Encrypt the private key with user's password (or a derived key)
+      const encryptedPrivateKey = zcashService.encryptPrivateKey(
+        zcashWalletData.privateKey, 
+        password // Using user's password for encryption
+      )
 
       // Update user with Zcash wallet data
       user.zcashAddress = zcashWalletData.address
-      user.viewingKey = zcashWalletData.viewingKey
-      user.zcashEncryptedPrivateKey = zcashWalletData.encryptedSeed
-      user.zcashAccountIndex = zcashWalletData.accountIndex
-      user.isSynced = zcashWalletData.isSynced
-      user.lastSyncHeight = zcashWalletData.lastSyncHeight
+      user.zcashEncryptedPrivateKey = JSON.stringify(encryptedPrivateKey)
+      user.zcashAccountIndex = zcashWalletData.accountIndex || 0
 
       console.log('🔄 REGISTRATION: Saving user with wallet data')
       await user.save()

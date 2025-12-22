@@ -17,7 +17,9 @@ const {
   autoSwap,
   getZcashBalance,
   getZcashTransactions,
-  getZcashWallet
+  getZcashWallet,
+  testZcashConnection,
+  validateZcashAddress
 } = require('../controllers/wallet');
 
 const authenticateUser = require('../middleware/authentication');
@@ -62,5 +64,7 @@ router.post('/swap', authenticateUser, autoSwap);
 router.get('/zcash/balance', authenticateUser, getZcashBalance);
 router.get('/zcash/transactions', authenticateUser, getZcashTransactions);
 router.get('/zcash/wallet', authenticateUser, getZcashWallet);
+router.get('/zcash/test-connection', testZcashConnection);
+router.post('/zcash/validate-address', validateZcashAddress);
 
 module.exports = router;

@@ -4,6 +4,7 @@ import { useState, useEffect } from "react"
 import { Eye, EyeOff, Plus, ArrowUpRight, ArrowDownLeft, RefreshCw, Copy } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useAuth } from "@/lib/auth"
+import { useWallet, WalletBalance } from "@/lib/wallet"
 
 interface WalletOverviewProps {
   onTopUp: () => void
@@ -16,32 +17,23 @@ interface WalletOverviewProps {
 export function WalletOverview({ onTopUp, onSend, onReceive, onWithdraw, onSwap }: WalletOverviewProps) {
   const [showBalance, setShowBalance] = useState(true)
   const [currency, setCurrency] = useState<"fiat" | "crypto">("fiat")
-  const [backendBalance, setBackendBalance] = useState<string>("0")
+  const [walletBalance, setWalletBalance] = useState<WalletBalance | null>(null)
   const [isLoadingBalance, setIsLoadingBalance] = useState(false)
 
   const { user, token } = useAuth()
+  const { getBalance, getWalletInfo } = useWallet()
 
-  // Fetch balance from backend API
-  const fetchBackendBalance = async () => {
+  // Fetch balance from backend API using wallet service
+  const fetchWalletBalance = async () => {
     if (!user?.walletAddress) return
 
     setIsLoadingBalance(true)
     try {
-      if (!token) return
-
-      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000'}/api/v1/wallet/balance`, {
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json'
-        }
-      })
-
-      if (response.ok) {
-        const data = await response.json()
-        setBackendBalance(data.balance?.toString() || "0")
-      }
+      const balance = await getBalance()
+      setWalletBalance(balance)
     } catch (error) {
-      console.error('Failed to fetch backend balance:', error)
+      console.error('Failed to fetch wallet balance:', error)
+      setWalletBalance({ balance: 0, source: 'local', error: 'Failed to fetch balance' })
     } finally {
       setIsLoadingBalance(false)
     }
@@ -50,9 +42,11 @@ export function WalletOverview({ onTopUp, onSend, onReceive, onWithdraw, onSwap 
   // Fetch balance on component mount if user has wallet
   useEffect(() => {
     if (user?.walletAddress) {
-      fetchBackendBalance()
+      fetchWalletBalance()
     }
   }, [user?.walletAddress])
+
+  const displayBalance = walletBalance?.balance?.toString() || "0"
 
   return (
     <div className="rounded-2xl bg-gradient-to-br from-gray-800 to-gray-900 p-8 text-white shadow-xl border border-white/10 relative overflow-hidden">
@@ -111,20 +105,24 @@ export function WalletOverview({ onTopUp, onSend, onReceive, onWithdraw, onSwap 
             <h2 className="text-5xl font-bold tracking-tight">
               {showBalance ? (
                 user?.walletAddress ? (
-                  currency === "fiat" ? `₦${backendBalance}` : `${backendBalance} ETH`
+                  currency === "fiat" ? `₦${displayBalance}` : `${displayBalance} ETH`
                 ) : (
                   "Connect Wallet"
                 )
               ) : "••••••••"}
             </h2>
-            {showBalance && user?.walletAddress && (
-              <span className="text-sm font-medium text-green-400 bg-green-400/10 px-2 py-1 rounded-full flex items-center gap-1">
+            {showBalance && user?.walletAddress && walletBalance && (
+              <span className={`text-sm font-medium px-2 py-1 rounded-full flex items-center gap-1 ${
+                walletBalance.source === 'blockchain' 
+                  ? 'text-green-400 bg-green-400/10' 
+                  : 'text-yellow-400 bg-yellow-400/10'
+              }`}>
                 <ArrowUpRight className="h-3 w-3" />
-                Backend
+                {walletBalance.source === 'blockchain' ? 'Blockchain' : 'Local'}
               </span>
             )}
           </div>
-          {currency === "crypto" && showBalance && user?.walletAddress && <p className="text-gray-400 mt-2">≈ ${(parseFloat(backendBalance) * 3000).toFixed(2)} USD</p>}
+          {currency === "crypto" && showBalance && user?.walletAddress && <p className="text-gray-400 mt-2">≈ ${(parseFloat(displayBalance) * 3000).toFixed(2)} USD</p>}
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3 sm:gap-4">

@@ -3,6 +3,7 @@ const { StatusCodes } = require('http-status-codes');
 const CustomError = require('../errors');
 const crypto = require('crypto');
 const blockchainService = require('../services/blockchainService');
+const zcashService = require('../services/zcashService');
 
 // Generate PayGo UID
 const generatePayGoUID = (userId, vendorId = null) => {
@@ -436,7 +437,7 @@ exports.getZcashBalance = async (req, res) => {
 
     res.status(200).json({
       address: user.zcashAddress,
-      balance: balance.balance,
+      balance: balance.total,
       confirmed: balance.confirmed,
       unconfirmed: balance.unconfirmed
     });
@@ -456,7 +457,7 @@ exports.getZcashTransactions = async (req, res) => {
       return res.status(404).json({ msg: 'Zcash wallet not found' });
     }
 
-    const transactions = await zcashService.getTransactions(user.zcashAddress);
+    const transactions = await zcashService.getTransactionHistory(user.zcashAddress);
 
     res.status(200).json({
       address: user.zcashAddress,
@@ -478,15 +479,71 @@ exports.getZcashWallet = async (req, res) => {
       return res.status(404).json({ msg: 'User not found' });
     }
 
+    // Test Zcash connection and get network info
+    let networkInfo = null;
+    try {
+      networkInfo = await zcashService.getNetworkInfo();
+    } catch (error) {
+      console.warn('Could not get Zcash network info:', error.message);
+    }
+
     res.status(200).json({
       address: user.zcashAddress,
-      accountIndex: user.zcashAccountIndex,
-      isSynced: user.isSynced,
-      lastSyncHeight: user.lastSyncHeight,
-      hasWallet: !!user.zcashAddress
+      hasWallet: !!user.zcashAddress,
+      networkInfo,
+      isConnected: !!networkInfo
     });
   } catch (error) {
     console.error('Zcash wallet info error:', error);
     res.status(500).json({ msg: 'Failed to get Zcash wallet info', error: error.message });
+  }
+};
+
+// Test Zcash connection
+exports.testZcashConnection = async (req, res) => {
+  try {
+    const isConnected = await zcashService.testConnection();
+    const networkInfo = isConnected ? await zcashService.getNetworkInfo() : null;
+    const blockchainInfo = isConnected ? await zcashService.getBlockchainInfo() : null;
+
+    res.status(200).json({
+      connected: isConnected,
+      networkInfo,
+      blockchainInfo,
+      apiUrl: process.env.ZCASH_API_URL
+    });
+  } catch (error) {
+    console.error('Zcash connection test error:', error);
+    res.status(500).json({ 
+      connected: false, 
+      error: error.message,
+      apiUrl: process.env.ZCASH_API_URL
+    });
+  }
+};
+
+// Validate Zcash address
+exports.validateZcashAddress = async (req, res) => {
+  try {
+    const { address } = req.body;
+
+    if (!address) {
+      return res.status(400).json({ msg: 'Address is required' });
+    }
+
+    const isValid = await zcashService.isValidAddress(address);
+
+    res.status(200).json({
+      address,
+      isValid,
+      addressType: isValid ? (
+        address.startsWith('zs1') ? 'shielded' :
+        address.startsWith('t1') ? 'transparent' :
+        address.startsWith('u1') ? 'orchard' : 'unknown'
+      ) : null
+    });
+  } catch (error) {
+    console.error('Address validation error:', error);
+    res.status(500).json({ msg: 'Failed to validate address', error: error.message });
   }
 };

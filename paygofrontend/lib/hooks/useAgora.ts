@@ -1,109 +1,109 @@
-import { useState, useEffect, useRef } from 'react';
-import AgoraRTC from 'agora-rtc-sdk-ng';
+"use client"
+
+import { useState, useEffect, useCallback, useRef } from 'react'
+import AgoraRTC, { 
+  IAgoraRTCClient, 
+  ICameraVideoTrack, 
+  IMicrophoneAudioTrack,
+  IAgoraRTCRemoteUser,
+  ClientRole,
+  UID
+} from 'agora-rtc-sdk-ng'
+import { streamingService } from '../streaming'
+
+// Enable dual stream mode for better performance
+AgoraRTC.enableLogUpload()
 
 export interface AgoraConfig {
-  appId: string;
-  channel: string;
-  token: string;
-  uid?: number;
+  appId: string
+  channelName: string
+  token: string
+  uid: number
+  role: 'host' | 'audience'
 }
 
-export interface RemoteUser {
-  uid: number;
-  videoTrack?: any;
-  audioTrack?: any;
+export interface UseAgoraOptions {
+  onUserJoined?: (user: IAgoraRTCRemoteUser) => void
+  onUserLeft?: (user: IAgoraRTCRemoteUser) => void
+  onConnectionStateChanged?: (state: string) => void
+  onError?: (error: any) => void
 }
 
-export interface DeviceInfo {
-  deviceId: string;
-  label: string;
-  kind: MediaDeviceKind;
+export interface AgoraState {
+  isConnected: boolean
+  isPublishing: boolean
+  localVideoTrack: ICameraVideoTrack | null
+  localAudioTrack: IMicrophoneAudioTrack | null
+  remoteUsers: IAgoraRTCRemoteUser[]
+  connectionState: string
+  role: ClientRole
 }
 
-export const useAgora = (config: AgoraConfig | null) => {
-  const [client, setClient] = useState<any>(null);
-  const [localVideoTrack, setLocalVideoTrack] = useState<any>(null);
-  const [localAudioTrack, setLocalAudioTrack] = useState<any>(null);
-  const [remoteUsers, setRemoteUsers] = useState<RemoteUser[]>([]);
-  const [isConnected, setIsConnected] = useState(false);
-  const [isVideoEnabled, setIsVideoEnabled] = useState(true);
-  const [isAudioEnabled, setIsAudioEnabled] = useState(true);
-  const [volume, setVolume] = useState(100);
-  const [cameras, setCameras] = useState<DeviceInfo[]>([]);
-  const [microphones, setMicrophones] = useState<DeviceInfo[]>([]);
-  const [speakers, setSpeakers] = useState<DeviceInfo[]>([]);
-  const [selectedCamera, setSelectedCamera] = useState<string>('');
-  const [selectedMicrophone, setSelectedMicrophone] = useState<string>('');
+export function useAgora(options: UseAgoraOptions = {}) {
+  const [state, setState] = useState<AgoraState>({
+    isConnected: false,
+    isPublishing: false,
+    localVideoTrack: null,
+    localAudioTrack: null,
+    remoteUsers: [],
+    connectionState: 'DISCONNECTED',
+    role: 'audience'
+  })
 
-  // Initialize client
-  useEffect(() => {
-    if (!config) return;
+  const clientRef = useRef<IAgoraRTCClient | null>(null)
+  const configRef = useRef<AgoraConfig | null>(null)
 
-    const agoraClient = AgoraRTC.createClient({
-      mode: 'rtc',
-      codec: 'vp8'
-    });
+  // Initialize Agora client
+  const initializeClient = useCallback(() => {
+    if (clientRef.current) return clientRef.current
 
-    setClient(agoraClient);
+    const client = AgoraRTC.createClient({ 
+      mode: 'live', 
+      codec: 'vp8' 
+    })
 
-    // Get available devices
-    const getDevices = async () => {
+    // Set up event listeners
+    client.on('user-published', async (user, mediaType) => {
       try {
-        const devices = await AgoraRTC.getDevices();
-        const videoDevices = devices.filter((device: any) => device.kind === 'videoinput').map((device: any) => ({
-          deviceId: device.deviceId,
-          label: device.label || `Camera ${device.deviceId.slice(0, 8)}`,
-          kind: device.kind
-        }));
-        const audioDevices = devices.filter((device: any) => device.kind === 'audioinput').map((device: any) => ({
-          deviceId: device.deviceId,
-          label: device.label || `Microphone ${device.deviceId.slice(0, 8)}`,
-          kind: device.kind
-        }));
-        const speakerDevices = devices.filter((device: any) => device.kind === 'audiooutput').map((device: any) => ({
-          deviceId: device.deviceId,
-          label: device.label || `Speaker ${device.deviceId.slice(0, 8)}`,
-          kind: device.kind
-        }));
+        await client.subscribe(user, mediaType)
+        
+        setState(prev => ({
+          ...prev,
+          remoteUsers: prev.remoteUsers.some(u => u.uid === user.uid) 
+            ? prev.remoteUsers.map(u => u.uid === user.uid ? user : u)
+            : [...prev.remoteUsers, user]
+        }))
 
-        setCameras(videoDevices);
-        setMicrophones(audioDevices);
-        setSpeakers(speakerDevices);
-
-        if (videoDevices.length > 0) setSelectedCamera(videoDevices[0].deviceId);
-        if (audioDevices.length > 0) setSelectedMicrophone(audioDevices[0].deviceId);
+        options.onUserJoined?.(user)
       } catch (error) {
-        console.error('Error getting devices:', error);
+        console.error('Failed to subscribe to user:', error)
+        options.onError?.(error)
       }
-    };
+    })
 
-    getDevices();
+    client.on('user-unpublished', (user, mediaType) => {
+      setState(prev => ({
+        ...prev,
+        remoteUsers: prev.remoteUsers.filter(u => u.uid !== user.uid)
+      }))
+      
+      options.onUserLeft?.(user)
+    })
 
-    return () => {
-      agoraClient.leave();
-    };
-  }, [config]);
+    client.on('user-left', (user) => {
+      setState(prev => ({
+        ...prev,
+        remoteUsers: prev.remoteUsers.filter(u => u.uid !== user.uid)
+      }))
+      
+      options.onUserLeft?.(user)
+    })
 
-  // Handle remote users
-  useEffect(() => {
-    if (!client) return;
-
-    const handleUserPublished = async (user: any, mediaType: 'video' | 'audio') => {
-      await client.subscribe(user, mediaType);
-
-      setRemoteUsers(prev => {
-        const existingUser = prev.find(u => u.uid === user.uid);
-        if (existingUser) {
-          return prev.map(u =>
-            u.uid === user.uid
-              ? {
-                  ...u,
-                  videoTrack: mediaType === 'video' ? user.videoTrack : u.videoTrack,
-                  audioTrack: mediaType === 'audio' ? user.audioTrack : u.audioTrack
-                }
-              : u
-          );
-        } else {
+    client.on('connection-state-change', (curState, revState) => {
+      setState(prev => ({
+        ...prev,
+        connectionState: curState,
+        isConnected: curState === 'CONNECTED'
           return [...prev, {
             uid: user.uid,
             videoTrack: mediaType === 'video' ? user.videoTrack : undefined,

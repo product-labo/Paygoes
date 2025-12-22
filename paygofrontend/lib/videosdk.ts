@@ -1,3 +1,5 @@
+import { streamingService } from './streaming';
+
 // VideoSDK configuration and utilities
 export const VIDEOSDK_TOKEN = process.env.NEXT_PUBLIC_VIDEOSDK_TOKEN || "your-videosdk-token-here";
 
@@ -20,16 +22,33 @@ export const createStream = async (token: string) => {
   return streamId;
 };
 
-// Generate VideoSDK auth token from backend
+// Generate VideoSDK auth token from backend using streaming service
 export const generateVideoSDKToken = async (sessionId: string) => {
-  const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
-
-  const response = await fetch(`${API_BASE_URL}/api/v1/streams/${sessionId}/videosdk-token`);
-
-  if (!response.ok) {
-    throw new Error(`Failed to get VideoSDK token: ${response.status}`);
+  try {
+    const agoraConfig = await streamingService.getAgoraToken(sessionId);
+    return agoraConfig.token;
+  } catch (error) {
+    console.error('Failed to get VideoSDK token:', error);
+    throw error;
   }
+};
 
-  const { videosdkConfig } = await response.json();
-  return videosdkConfig.token;
+// Get Agora configuration for a session
+export const getAgoraConfig = async (sessionId: string) => {
+  try {
+    return await streamingService.getAgoraToken(sessionId);
+  } catch (error) {
+    console.error('Failed to get Agora config:', error);
+    throw error;
+  }
+};
+
+// Refresh token when it expires
+export const refreshVideoSDKToken = async (sessionId: string) => {
+  try {
+    return await streamingService.refreshAgoraToken(sessionId);
+  } catch (error) {
+    console.error('Failed to refresh VideoSDK token:', error);
+    throw error;
+  }
 };

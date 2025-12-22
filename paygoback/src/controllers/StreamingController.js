@@ -2,7 +2,7 @@ const StreamingSession = require('../models/StreamingSession');
 const Service = require('../models/Service');
 const crypto = require('crypto');
 const logger = require('../utils/logger');
-const AgoraTokenService = require('../utils/agoraToken');
+const agoraService = require('../services/agoraService');
 const { StatusCodes } = require('http-status-codes');
 
 // Generate UUID using crypto.randomUUID for RFC 4122 compliance
@@ -10,7 +10,7 @@ const generateUUID = () => {
   return crypto.randomUUID();
 };
 
-// 🎟️ Generate VideoSDK token for streaming session
+// 🎟️ Generate Agora token for streaming session
 exports.generateVideoSDKToken = async (req, res) => {
   try {
     const { sessionId } = req.params;
@@ -20,64 +20,40 @@ exports.generateVideoSDKToken = async (req, res) => {
       return res.status(StatusCodes.BAD_REQUEST).json({ message: 'Session ID is required' });
     }
 
-    // For demo purposes, allow token generation without session check
-    // TODO: Re-enable session validation for production
-
-    // Generate VideoSDK JWT token
-    const VIDEOSDK_API_KEY = process.env.VIDEOSDK_TOKEN;
-    const VIDEOSDK_SECRET_KEY = process.env.VIDEOSDK_SECRET;
-
-    if (!VIDEOSDK_API_KEY || !VIDEOSDK_SECRET_KEY) {
-      return res.status(StatusCodes.INTERNAL_SERVER_ERROR).json({
-        message: 'VideoSDK configuration missing'
-      });
+    // Find the session
+    const session = await StreamingSession.findOne({ sessionId });
+    if (!session) {
+      return res.status(StatusCodes.NOT_FOUND).json({ message: 'Session not found' });
     }
 
-    const roomId = `paygo-session-${sessionId}`;
+    // Check if user is participant in this session
+    const isParticipant = session.userId.toString() === req.user.userId || 
+                         session.vendorId.toString() === req.user.userId;
+    
+    if (!isParticipant) {
+      return res.status(StatusCodes.FORBIDDEN).json({ message: 'Access denied' });
+    }
 
-    // Generate JWT token for VideoSDK
-    const payload = {
-      apikey: VIDEOSDK_API_KEY,
-      permissions: ['allow_join', 'allow_mod'],
-      version: 2,
-      roomId: roomId,
-      participantId: `user-${Date.now()}`,
-      iat: Math.floor(Date.now() / 1000),
-      exp: Math.floor(Date.now() / 1000) + (24 * 60 * 60) // 24 hours
-    };
-
-    // Simple JWT generation (in production, use a proper JWT library)
-    const header = {
-      alg: 'HS256',
-      typ: 'JWT'
-    };
-
-    const encodeBase64 = (obj) => {
-      return Buffer.from(JSON.stringify(obj)).toString('base64').replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
-    };
-
-    const crypto = require('crypto');
-    const encodedHeader = encodeBase64(header);
-    const encodedPayload = encodeBase64(payload);
-    const data = `${encodedHeader}.${encodedPayload}`;
-
-    const signature = crypto.createHmac('sha256', VIDEOSDK_SECRET_KEY).update(data).digest('base64').replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
-
-    const token = `${data}.${signature}`;
+    // Generate Agora credentials
+    const channelName = agoraService.generateChannelName(sessionId);
+    const uid = agoraService.generateUid();
+    const token = agoraService.generateHostToken(channelName, uid);
 
     return res.status(StatusCodes.OK).json({
-      message: 'VideoSDK token generated successfully',
-      videosdkConfig: {
-        roomId: roomId,
-        token: token,
-        mode: 'SEND_AND_RECV' // or 'RECV_ONLY' for audience
+      message: 'Agora token generated successfully',
+      agoraConfig: {
+        appId: agoraService.appId,
+        channelName,
+        token,
+        uid,
+        role: 'host'
       }
     });
 
   } catch (error) {
-    logger.error('Generate VideoSDK token error:', { error: error.message, sessionId });
+    logger.error('Generate Agora token error:', { error: error.message, sessionId });
     return res.status(StatusCodes.INTERNAL_SERVER_ERROR).json({
-      message: 'Failed to generate VideoSDK token'
+      message: 'Failed to generate Agora token'
     });
   }
 };
@@ -107,34 +83,50 @@ exports.startSession = async (req, res) => {
     const service = await Service.findById(serviceId);
     if (!service) return res.status(404).json({ message: 'Service not found' });
 
-    // ✅ 3. Check if user can access this service
-    // Users can start sessions with any service, or with their own services
-    const isOwnService = service.userId.toString() === req.user.userId;
-    const canAccessService = req.user.role === 'user' || isOwnService;
-
-    if (!canAccessService) {
-      return res.status(403).json({ message: 'Access denied. You can only start sessions with available services.' });
-    }
-
-    // ✅ 4. Get vendorId from the service
+    // ✅ 3. Get vendorId from the service
     const vendorId = service.userId;
 
-    // ✅ 4. Create a streaming session with ALL required fields
+    // ✅ 4. Generate Agora session credentials
+    const sessionUUID = generateUUID();
+    const agoraCredentials = agoraService.generateSessionCredentials(sessionUUID, req.user.userId, vendorId);
+
+    // ✅ 5. Create a streaming session with Agora integration
     const session = await StreamingSession.create({
       vendorId: vendorId,
       userId: req.user.userId,
       serviceId: serviceId,
-      sessionId: generateUUID(),
+      sessionId: sessionUUID,
       clientInfo: {
         device: device || 'unknown',
         ip: req.ip
       },
-      startTime: new Date()
+      startTime: new Date(),
+      // Agora integration
+      agoraChannel: agoraCredentials.channelName,
+      agoraAppId: agoraCredentials.appId,
+      participants: [
+        {
+          userId: req.user.userId,
+          uid: agoraCredentials.user.uid,
+          role: 'host',
+          token: agoraCredentials.user.token
+        }
+      ]
     });
 
     return res.status(201).json({
       message: 'Streaming session started successfully',
-      session,
+      session: {
+        ...session.toObject(),
+        agoraConfig: {
+          appId: agoraCredentials.appId,
+          channelName: agoraCredentials.channelName,
+          userToken: agoraCredentials.user.token,
+          userUid: agoraCredentials.user.uid,
+          vendorToken: agoraCredentials.vendor.token,
+          vendorUid: agoraCredentials.vendor.uid
+        }
+      },
       userRole: req.user.role
     });
   } catch (error) {
